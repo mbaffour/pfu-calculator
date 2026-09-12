@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PFU Calculator</title>
 <meta name="description" content="Plaque counts to PFU/mL — name samples, log replicates at any dilution and plating volume, get mean ± SD, and export to Excel.">
+<meta name="app-version" content="1.1.0">
 <style>
 :root{
   --bg:#f6f7f5; --surface:#ffffff; --surface2:#eef1ec; --border:#d7ddd3; --border2:#c3ccbd;
@@ -145,10 +146,13 @@ function pfuOf(plaques,k,factor,volUl){
   if(!(volUl>0)||!(factor>1)||!(k>=0)||!isFinite(plaques))return NaN;
   return plaques*Math.pow(factor,k)/(volUl/1000);
 }
-// Mean / sample SD / CV% of replicate PFU values. Zeros are the caller's
-// problem (they become detection limits, not concentrations).
+// Mean / sample SD / CV% of replicate PFU values, INCLUDING zero-count
+// replicates — a plate that genuinely scored zero plaques is a real
+// observation, not noise to be dropped. Whether "all replicates were
+// zero" (a detection-limit result) rather than "some were zero" is for
+// the caller to decide; pfuStats just summarises whatever it is given.
 function pfuStats(vals){
-  const v=(vals||[]).filter(x=>isFinite(x)&&x>0);
+  const v=(vals||[]).filter(x=>isFinite(x));
   const n=v.length;
   if(!n)return{n:0,mean:NaN,sd:NaN,cv:NaN};
   const mean=v.reduce((s,x)=>s+x,0)/n;
@@ -169,6 +173,13 @@ function dilLabel(k,factor){
   const sup=String(k).split('').map(d=>'⁰¹²³⁴⁵⁶⁷⁸⁹'[+d]).join('');
   return factor===10?`10⁻${sup}`:`1/${factor}${sup}`;
 }
+// Column-header label for the dilution field, derived from the actually
+// configured factor rather than a hardcoded "10^-k" string — a factor-5
+// ladder gets a header that says so instead of lying about base 10.
+function dilHeaderLabel(factor){
+  return factor===10?'Dilution <span class="u">(10<sup>-k</sup>)</span>'
+                    :'Dilution <span class="u">(1/'+factor+'<sup>k</sup>)</span>';
+}
 // 1.50×10⁹ pretty-print for on-screen numbers.
 function sci(n,digits){
   if(!isFinite(n))return'—';
@@ -178,6 +189,71 @@ function sci(n,digits){
   const m=(n/Math.pow(10,e)).toPrecision(digits||3);
   const sup=String(Math.abs(e)).split('').map(d=>'⁰¹²³⁴⁵⁶⁷⁸⁹'[+d]).join('');
   return m+'×10'+(e<0?'⁻':'')+sup;
+}
+// Parse a plaque count. Only a plain non-negative integer (or a decimal
+// that rounds to one) is accepted — "abc" and comma-decimal input like
+// "1,5" are rejected with a message rather than silently coercing to 0,
+// which would otherwise fabricate a false detection-limit result.
+function parseCount(raw){
+  const s=String(raw==null?'':raw).trim();
+  if(s==='')return{value:null};
+  if(!/^\d+(\.\d+)?$/.test(s))
+    return{error:'Enter a whole number of plaques (no letters or commas) — got "'+s+'"'};
+  const n=Math.round(Number(s));
+  if(!isFinite(n)||n<0)return{error:'Plaques must be zero or a positive whole number'};
+  return{value:n};
+}
+// Parse a dilution entry in any of several equivalent forms into an
+// exponent k, such that the applied dilution is factor^-k:
+//   "6"        literal exponent (k=6)
+//   "-6"       shorthand for "this is a 10^-6 dilution" (a base-10 fold)
+//   "1e-6"     decimal fold notation (a base-10 fold)
+//   "10^-6"    explicit scientific notation (a base-10 fold)
+//   "1000000"  the fold written out in full (a base-10 fold) — any plain
+//              integer at or above FOLD_THRESHOLD is read as a fold rather
+//              than a literal exponent, since no real dilution series
+//              runs to a three-digit exponent
+// A negative or otherwise invalid value is rejected with a message; it is
+// never silently clamped to 0 (which used to turn "-6" into "neat", a
+// 10^6 error).
+const FOLD_THRESHOLD=1000;
+function parseDilution(raw,factor){
+  const s=String(raw==null?'':raw).trim();
+  if(s==='')return{error:'Enter a dilution'};
+  function foldToK(fold){
+    if(!(fold>1))return{error:'Dilution fold must be greater than 1'};
+    const rawK=Math.log(fold)/Math.log(factor);
+    const k=Math.round(rawK);
+    if(Math.abs(rawK-k)>1e-6)
+      return{error:'A '+fold+'-fold dilution is not a whole power of the dilution factor ('+factor+')'};
+    if(k>50)return{error:'That dilution is implausibly large — check the value'};
+    return{k};
+  }
+  let m;
+  if(m=s.match(/^10\^(-?\d+)$/))return foldToK(Math.pow(10,-Number(m[1])));
+  if(/^-?\d+(\.\d+)?e-?\d+$/i.test(s)){
+    const val=Number(s);
+    if(!isFinite(val)||val<=0)return{error:'Invalid dilution'};
+    return foldToK(1/val);
+  }
+  if(/^-?\d+$/.test(s)){
+    const n=Number(s);
+    if(n<0)return foldToK(Math.pow(10,-n));
+    if(n>=FOLD_THRESHOLD)return foldToK(n);
+    return{k:n};
+  }
+  return{error:'Enter a dilution as an exponent (6), a fold (1000000), or 10^-6 / 1e-6'};
+}
+// Encode a JS Date as an MS-DOS date/time pair for a ZIP local/central
+// directory header. DOS dates can't represent years before 1980; writing
+// an all-zero date/time (the previous behaviour here) decodes to the
+// invalid calendar date 1980-00-00.
+function dosDateTime(d){
+  d=d instanceof Date?d:new Date();
+  const y=Math.max(1980,Math.min(2107,d.getFullYear()));
+  const date=((y-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate();
+  const time=(d.getHours()<<11)|(d.getMinutes()<<5)|(Math.floor(d.getSeconds()/2));
+  return{date,time};
 }
 
 // ── CSV / download helpers ────────────────────────────────────────────
@@ -198,18 +274,19 @@ function crc32(u8){ var c=0xFFFFFFFF; for(var i=0;i<u8.length;i++) c=CRC[(c^u8[i
 function enc(s){ return new TextEncoder().encode(s); }
 function zip(files){
   var chunks=[], central=[], off=0;
+  var _dt=dosDateTime(), dosTime=_dt.time, dosDate=_dt.date;
   function push(u8){ chunks.push(u8); off+=u8.length; }
   files.forEach(function(f){
     var name=enc(f.name), crc=crc32(f.data), sz=f.data.length, start=off;
     var lh=new Uint8Array(30+name.length), dv=new DataView(lh.buffer);
     dv.setUint32(0,0x04034b50,true); dv.setUint16(4,20,true); dv.setUint16(6,0,true);
-    dv.setUint16(8,0,true); dv.setUint16(10,0,true); dv.setUint16(12,0,true);
+    dv.setUint16(8,0,true); dv.setUint16(10,dosTime,true); dv.setUint16(12,dosDate,true);
     dv.setUint32(14,crc,true); dv.setUint32(18,sz,true); dv.setUint32(22,sz,true);
     dv.setUint16(26,name.length,true); dv.setUint16(28,0,true);
     lh.set(name,30); push(lh); push(f.data);
     var cd=new Uint8Array(46+name.length), cv=new DataView(cd.buffer);
     cv.setUint32(0,0x02014b50,true); cv.setUint16(4,20,true); cv.setUint16(6,20,true);
-    cv.setUint16(8,0,true); cv.setUint16(10,0,true); cv.setUint16(12,0,true); cv.setUint16(14,0,true);
+    cv.setUint16(8,0,true); cv.setUint16(10,0,true); cv.setUint16(12,dosTime,true); cv.setUint16(14,dosDate,true);
     cv.setUint32(16,crc,true); cv.setUint32(20,sz,true); cv.setUint32(24,sz,true);
     cv.setUint16(28,name.length,true); cv.setUint16(30,0,true); cv.setUint16(32,0,true);
     cv.setUint16(34,0,true); cv.setUint16(36,0,true); cv.setUint32(38,0,true);
@@ -273,7 +350,6 @@ let _seq=1;
 function _id(p){ return p+(_seq++); }
 function today(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function defRep(k,volUl){ return {id:_id('r'), plaques:null, k:(k==null?5:k), volUl:volUl||100, tntc:false, excl:false}; }
-function defSample(n){ return {id:_id('s'), name:'Sample '+n, reps:[defRep(5,S?S.defVolUl:100)]}; }
 function defState(){
   _seq=1;
   return {v:1, view:'quick', name:'', date:today(), mode:'plate', factor:10, defVolUl:100,
@@ -297,26 +373,33 @@ function sampleById(id){ return S.samples.find(s=>s.id===id); }
 function repById(s,id){ return s.reps.find(r=>r.id===id); }
 
 // ── per-sample calc ───────────────────────────────────────────────────
-// Returns {st:{n,mean,sd,cv}, plated, counted, limit, allZero, nTntc}
+// Returns {st:{n,mean,sd,cv}, plated, counted, limit, allZero, zeroCount, nTntc, nExcl}
+// Zero-count replicates are real observations: they stay in `usable` and
+// therefore in both n and the mean (st). Only when EVERY usable replicate
+// is zero is the sample reported as a detection limit instead of a mean
+// of zero dressed up as a real titer.
 function sampleCalc(s){
   const usable=s.reps.filter(r=>!r.tntc&&!r.excl&&r.plaques!=null&&isFinite(r.plaques));
-  const vals=usable.filter(r=>r.plaques>0).map(r=>pfuOf(r.plaques,r.k,S.factor,r.volUl));
+  const vals=usable.map(r=>pfuOf(r.plaques,r.k,S.factor,r.volUl));
   const st=pfuStats(vals);
-  const zeros=usable.filter(r=>r.plaques===0);
+  const zeroCount=usable.filter(r=>r.plaques===0).length;
+  const allZero=usable.length>0&&zeroCount===usable.length;
   let limit=NaN;
-  if(!st.n&&zeros.length){
-    // detection limit from the least-diluted zero plate: < 1 plaque there
-    limit=Math.min(...zeros.map(r=>pfuOf(1,r.k,S.factor,r.volUl)));
+  if(allZero){
+    // detection limit from the least-diluted plate: < 1 plaque there
+    limit=Math.min(...usable.map(r=>pfuOf(1,r.k,S.factor,r.volUl)));
   }
-  return {st, plated:s.reps.length, counted:st.n, limit,
-          allZero:!st.n&&zeros.length>0, nTntc:s.reps.filter(r=>r.tntc).length};
+  return {st, plated:s.reps.length, counted:st.n, limit, allZero,
+          zeroCount:allZero?0:zeroCount,
+          nTntc:s.reps.filter(r=>r.tntc).length,
+          nExcl:s.reps.filter(r=>r.excl).length};
 }
 function repFlag(r){
   if(r.excl)return{cls:'bad',txt:'excluded'};
   if(r.tntc)return{cls:'bad',txt:'TNTC'};
   if(r.plaques==null||!isFinite(r.plaques))return{cls:'',txt:''};
   const f=countFlag(r.plaques,S.mode), w=countWindow(S.mode);
-  if(f==='zero')return{cls:'warn',txt:'0 → limit'};
+  if(f==='zero')return{cls:'warn',txt:'0 (counted)'};
   if(f==='low')return{cls:'warn',txt:'< '+w[0]};
   if(f==='high')return{cls:'warn',txt:'> '+w[1]};
   return{cls:'ok',txt:'ok'};
@@ -360,8 +443,8 @@ function renderQuick(){
     const c=multi?sampleCalc(s):null;
     let pfuTxt='—', fl=r?repFlag(r):{cls:'',txt:''};
     if(multi){
-      pfuTxt=c.st.n?sci(c.st.mean)+' <span class="dil">(mean of '+c.st.n+')</span>'
-            :(c.allZero?'&lt; '+sci(c.limit):'—');
+      pfuTxt=c.allZero?'&lt; '+sci(c.limit)+' <span class="dil">(all '+c.counted+' zero)</span>'
+            :(c.st.n?sci(c.st.mean)+' <span class="dil">(mean of '+c.st.n+')</span>':'—');
       fl={cls:'',txt:''};
     }else if(r){
       const pfu=(r.tntc||r.excl||r.plaques==null)?NaN:pfuOf(r.plaques,r.k,S.factor,r.volUl);
@@ -375,7 +458,7 @@ function renderQuick(){
       <td><input type="number" min="0" step="1" placeholder="—" id="qc-${s.id}" value="${r&&r.plaques!=null?r.plaques:''}"${dis}
         onchange="APP.q('${s.id}','plaques',this.value)"
         onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();APP.qAdd();}"></td>
-      <td><input type="number" min="0" step="1" value="${r?r.k:5}" style="width:4em"${dis}
+      <td><input type="text" inputmode="numeric" value="${r?r.k:5}" style="width:4.5em"${dis}
         onchange="APP.q('${s.id}','k',this.value)">
         <span class="dil">${dilLabel(r?r.k:5,S.factor)}</span></td>
       <td><input type="number" min="1" step="1" value="${r?r.volUl:S.defVolUl}"${dis}
@@ -386,7 +469,7 @@ function renderQuick(){
     </tr>`;
   }).join('');
   el.innerHTML=`<div class="sample"><div class="tblwrap"><table>
-    <tr><th>Sample</th><th>Plaques</th><th>Dilution 10^-k</th><th>Vol <span class="u">(µL)</span></th>
+    <tr><th>Sample</th><th>Plaques</th><th>${dilHeaderLabel(S.factor)}</th><th>Vol <span class="u">(µL)</span></th>
         <th class="num"><span class="u">PFU/mL</span></th><th>Flag</th><th></th></tr>
     ${rows}
   </table></div>
@@ -406,7 +489,7 @@ function renderSamples(){
         <td class="num">${i+1}</td>
         <td><input type="number" min="0" step="1" placeholder="—" value="${r.plaques==null?'':r.plaques}"
           ${r.tntc?'disabled':''} onchange="APP.rep('${s.id}','${r.id}','plaques',this.value)"></td>
-        <td><input type="number" min="0" step="1" value="${r.k}" style="width:4em"
+        <td><input type="text" inputmode="numeric" value="${r.k}" style="width:4.5em"
           onchange="APP.rep('${s.id}','${r.id}','k',this.value)">
           <span class="dil">${dilLabel(r.k,S.factor)}</span></td>
         <td><input type="number" min="1" step="1" value="${r.volUl}"
@@ -420,8 +503,8 @@ function renderSamples(){
         <td><button class="btn sm dn" title="Delete replicate" onclick="APP.delRep('${s.id}','${r.id}')">✕</button></td>
       </tr>`;
     }).join('');
-    const mean=c.st.n?`mean <b>${sci(c.st.mean)}</b> PFU/mL`
-      :(c.allZero?`<b>&lt; ${sci(c.limit)}</b> PFU/mL (detection limit)`:'no countable replicates');
+    const mean=c.allZero?`<b>&lt; ${sci(c.limit)}</b> PFU/mL (detection limit — ${c.counted} zero-count plate${c.counted===1?'':'s'})`
+      :(c.st.n?`mean <b>${sci(c.st.mean)}</b> PFU/mL`:'no countable replicates');
     return `<div class="sample">
       <div class="sample-hd">
         <input type="text" value="${esc(s.name)}" onchange="APP.sampleName('${s.id}',this.value)">
@@ -431,7 +514,7 @@ function renderSamples(){
         <button class="btn sm dn" onclick="APP.delSample('${s.id}')">Delete sample</button>
       </div>
       <div class="tblwrap"><table>
-        <tr><th class="num">Rep</th><th>Plaques</th><th>Dilution 10^-k</th><th>Vol <span class="u">(µL)</span></th>
+        <tr><th class="num">Rep</th><th>Plaques</th><th>${dilHeaderLabel(S.factor)}</th><th>Vol <span class="u">(µL)</span></th>
             <th>TNTC</th><th>Excl</th><th class="num"><span class="u">PFU/mL</span></th><th>Flag</th><th></th></tr>
         ${rows}
       </table></div>
@@ -449,15 +532,17 @@ function renderSummary(){
   const body=S.samples.map(s=>{
     const c=sampleCalc(s);
     const notes=[];
-    if(c.allZero)notes.push('all counts zero — below detection');
+    if(c.allZero)notes.push(c.counted+' zero-count plate'+(c.counted===1?'':'s')+' — below detection');
+    else if(c.zeroCount)notes.push(c.zeroCount+' zero-count plate'+(c.zeroCount===1?'':'s')+' included');
     if(c.nTntc)notes.push(c.nTntc+' TNTC');
-    if(c.counted&&c.counted<c.plated)notes.push('counted '+c.counted+' of '+c.plated+' reps');
+    if(c.nExcl)notes.push(c.nExcl+' excluded');
+    if(!c.allZero&&c.counted&&c.counted<c.plated)notes.push('counted '+c.counted+' of '+c.plated+' reps');
     return `<tr>
       <td class="name">${esc(s.name)}</td>
       <td class="num">${c.counted} / ${c.plated}</td>
-      <td class="num">${c.st.n?sci(c.st.mean):(c.allZero?'&lt; '+sci(c.limit):'—')}</td>
-      <td class="num">${c.st.sd>0?sci(c.st.sd):'—'}</td>
-      <td class="num">${isFinite(c.st.cv)?c.st.cv.toFixed(1)+'%':'—'}</td>
+      <td class="num">${c.allZero?'&lt; '+sci(c.limit):(c.st.n?sci(c.st.mean):'—')}</td>
+      <td class="num">${(!c.allZero&&isFinite(c.st.sd))?sci(c.st.sd):'—'}</td>
+      <td class="num">${(!c.allZero&&isFinite(c.st.cv))?c.st.cv.toFixed(1)+'%':'—'}</td>
       <td class="note">${notes.join('; ')}</td>
     </tr>`;
   }).join('');
@@ -486,12 +571,15 @@ function rawRows(){
   return rows;
 }
 function sumRows(){
-  const rows=[['experiment','date','sample','n_counted','n_plated','mean_pfu_per_ml','sd','cv_pct','detection_limit']];
+  const rows=[['experiment','date','sample','n_counted','n_plated','mean_pfu_per_ml','sd','cv_pct','detection_limit','zero_count_included','n_tntc','n_excluded']];
   S.samples.forEach(s=>{
     const c=sampleCalc(s);
     rows.push([S.name,S.date,s.name,c.counted,c.plated,
-      c.st.n?c.st.mean:'',c.st.sd>0?c.st.sd:'',isFinite(c.st.cv)?c.st.cv:'',
-      isFinite(c.limit)?c.limit:'']);
+      (!c.allZero&&c.st.n)?c.st.mean:'',
+      (!c.allZero&&isFinite(c.st.sd))?c.st.sd:'',
+      (!c.allZero&&isFinite(c.st.cv))?c.st.cv:'',
+      c.allZero&&isFinite(c.limit)?c.limit:'',
+      c.zeroCount, c.nTntc, c.nExcl]);
   });
   return rows;
 }
@@ -538,9 +626,15 @@ window.APP={
   rep(sid,rid,k,v){
     const s=sampleById(sid); if(!s)return;
     const r=repById(s,rid); if(!r)return;
-    if(k==='plaques'){ r.plaques=v===''?null:Math.max(0,Math.round(+v)||0); }
-    else if(k==='k'){ r.k=Math.max(0,Math.round(+v)||0); }
-    else if(k==='volUl'){ r.volUl=Math.max(1,+v||r.volUl); }
+    if(k==='plaques'){
+      const p=parseCount(v);
+      if(p.error){ toast(p.error); render(); return; }
+      r.plaques=p.value;
+    }else if(k==='k'){
+      const p=parseDilution(v,S.factor);
+      if(p.error){ toast(p.error); render(); return; }
+      r.k=p.k;
+    }else if(k==='volUl'){ r.volUl=Math.max(1,+v||r.volUl); }
     else if(k==='tntc'||k==='excl'){ r[k]=!!v; }
     render();
   },
