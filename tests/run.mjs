@@ -139,6 +139,28 @@ test('dilHeaderLabel: renders from the actual factor, not a hardcoded "10^-k"', 
   assert.match(A.dilHeaderLabel(5), /1\/5<sup>k<\/sup>/);
 });
 
+// ── PFU-3 / PFU-4: configurable, per-replicate count window ─────────────
+test('countWindow: defaults are 20–200 (plate) and 3–30 (spot) with no S set', () => {
+  A.__setS(undefined);
+  // Compare as plain arrays: the default is built inside the sandbox's own
+  // realm, so a cross-realm deepStrictEqual against a host array literal
+  // would (correctly, if confusingly) report a prototype mismatch.
+  assert.deepStrictEqual(Array.from(A.countWindow('plate')), [20, 200]);
+  assert.deepStrictEqual(Array.from(A.countWindow('spot')), [3, 30]);
+});
+test('countWindow: configurable via S.window', () => {
+  A.__setS({ window: { plate: [30, 300], spot: [5, 50] } });
+  assert.deepStrictEqual(Array.from(A.countWindow('plate')), [30, 300]);
+  assert.deepStrictEqual(Array.from(A.countWindow('spot')), [5, 50]);
+});
+test('repFlag: the SAME count flags differently depending on ITS OWN replicate mode', () => {
+  A.__setS({ window: A.defWindow() }); // plate 20-200, spot 3-30
+  const plateRep = A.defRep(6, 100, 'plate'); plateRep.plaques = 15; // <20 -> low
+  const spotRep = A.defRep(6, 100, 'spot'); spotRep.plaques = 15;    // within 3-30 -> ok
+  assert.strictEqual(A.repFlag(plateRep).txt, '< 20');
+  assert.strictEqual(A.repFlag(spotRep).txt, 'ok');
+});
+
 // ── PFU-9: non-numeric / comma-decimal counts are rejected, not coerced ─
 test('parseCount: rejects letters and comma-decimals instead of coercing to 0', () => {
   assert.ok(A.parseCount('abc').error);

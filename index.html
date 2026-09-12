@@ -113,10 +113,10 @@ footer a{color:var(--accent)}
     <button class="btn dn" onclick="APP.clearAll()">Clear all</button>
   </div>
   <p class="hint">PFU/mL = plaques × dilution factor<sup>step</sup> ÷ volume plated (mL).
-     Counts outside the countable window (30–300 per plate, 3–30 per spot) are flagged but still
-     included — tick <b>Excl</b> to drop a replicate from the stats, or <b>TNTC</b> when a plate
-     was too numerous to count. A spot assay plates far less than a full plate — set the volume
-     to the drop you actually spotted (often 5–10&nbsp;&micro;L), not 100.</p>
+     Each replicate is checked against its own mode's countable window (set above) and flagged
+     when outside it, but still included in the mean — tick <b>Excl</b> to drop a replicate from
+     the stats, or <b>TNTC</b> when a plate was too numerous to count. A spot assay plates far less
+     than a full plate — set the volume to the drop you actually spotted (often 5–10&nbsp;&micro;L), not 100.</p>
 
   <footer>Part of the <a href="https://mbaffour.github.io/dilution-designer/">Dilution Designer</a>
      bench toolkit. Need host conditions, EOP against a reference, Welch&rsquo;s t and publication
@@ -160,8 +160,16 @@ function pfuStats(vals){
   const sd=Math.sqrt(v.reduce((s,x)=>s+(x-mean)*(x-mean),0)/(n-1));
   return{n,mean,sd,cv:mean>0?sd/mean*100:NaN};
 }
-// Countable window: classic 30–300 for a full plate, 3–30 for a spot.
-function countWindow(mode){ return mode==='spot'?[3,30]:[30,300]; }
+// Countable window for a replicate's own mode (plate or spot). Configurable
+// in the settings bar via S.window; the defaults below are the conventional
+// ranges (adjust as needed) — plaque assays are typically read at 20–200
+// PFU/plate, spot assays at 3–30. The window is looked up per replicate (by
+// that replicate's own mode), not from a single session-wide setting, so a
+// sheet mixing full plates and spot assays flags each row correctly.
+function countWindow(mode){
+  const w=(typeof S!=='undefined'&&S&&S.window)?S.window[mode]:null;
+  return w||(mode==='spot'?[3,30]:[20,200]);
+}
 function countFlag(plaques,mode){
   if(!(plaques>0))return plaques===0?'zero':'';
   const w=countWindow(mode);
@@ -349,11 +357,13 @@ const LS_KEY='pfu_v1';
 let _seq=1;
 function _id(p){ return p+(_seq++); }
 function today(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
-function defRep(k,volUl){ return {id:_id('r'), plaques:null, k:(k==null?5:k), volUl:volUl||100, tntc:false, excl:false}; }
+function defWindow(){ return {plate:[20,200], spot:[3,30]}; }
+function defRep(k,volUl,mode){ return {id:_id('r'), plaques:null, k:(k==null?5:k), volUl:volUl||100, mode:mode||'plate', tntc:false, excl:false}; }
 function defState(){
   _seq=1;
   return {v:1, view:'quick', name:'', date:today(), mode:'plate', factor:10, defVolUl:100,
-          samples:[{id:_id('s'), name:'Sample 1', reps:[defRep(5,100)]}]};
+          window:defWindow(),
+          samples:[{id:_id('s'), name:'Sample 1', reps:[defRep(5,100,'plate')]}]};
 }
 let S=null;
 function load(){
@@ -364,6 +374,10 @@ function load(){
       // as a quick table, multi-rep data belongs in the replicates view.
       if(st.view!=='quick'&&st.view!=='full')
         st.view=st.samples.some(s=>s.reps&&s.reps.length>1)?'full':'quick';
+      // Migrate state saved before the count window was configurable and
+      // before mode moved from session-wide to per-replicate.
+      if(!st.window)st.window=defWindow();
+      st.samples.forEach(s=>(s.reps||[]).forEach(r=>{ if(!r.mode)r.mode=st.mode||'plate'; }));
       return st; } }
   }catch(e){}
   return defState();
@@ -398,7 +412,7 @@ function repFlag(r){
   if(r.excl)return{cls:'bad',txt:'excluded'};
   if(r.tntc)return{cls:'bad',txt:'TNTC'};
   if(r.plaques==null||!isFinite(r.plaques))return{cls:'',txt:''};
-  const f=countFlag(r.plaques,S.mode), w=countWindow(S.mode);
+  const f=countFlag(r.plaques,r.mode), w=countWindow(r.mode);
   if(f==='zero')return{cls:'warn',txt:'0 (counted)'};
   if(f==='low')return{cls:'warn',txt:'< '+w[0]};
   if(f==='high')return{cls:'warn',txt:'> '+w[1]};
@@ -407,6 +421,16 @@ function repFlag(r){
 
 // ── rendering ─────────────────────────────────────────────────────────
 const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function modeChips(mode,onFnPrefix){
+  return `<span class="chips">
+    <button type="button" class="chip sm ${mode==='plate'?'on':''}"
+      title="Full plate (window ${countWindow('plate')[0]}–${countWindow('plate')[1]})"
+      onclick="${onFnPrefix}'plate')">Plate</button>
+    <button type="button" class="chip sm ${mode==='spot'?'on':''}"
+      title="Spot (window ${countWindow('spot')[0]}–${countWindow('spot')[1]})"
+      onclick="${onFnPrefix}'spot')">Spot</button>
+  </span>`;
+}
 function renderSettings(){
   document.getElementById('settings').innerHTML=`
     <div class="f"><label>Experiment</label>
@@ -417,11 +441,25 @@ function renderSettings(){
     <div class="f"><label>Dilution factor</label>
       <input type="number" min="2" step="1" value="${S.factor}"
         onchange="APP.set('factor',Math.max(2,Math.round(+this.value)||10))"></div>
-    <div class="f"><label>Count window</label>
+    <div class="f"><label>New replicate mode</label>
       <div class="chips">
-        <button class="chip ${S.mode==='plate'?'on':''}" onclick="APP.set('mode','plate')">Plate 30–300</button>
-        <button class="chip ${S.mode==='spot'?'on':''}" onclick="APP.set('mode','spot')">Spot 3–30</button>
+        <button class="chip ${S.mode==='plate'?'on':''}" onclick="APP.set('mode','plate')">Plate</button>
+        <button class="chip ${S.mode==='spot'?'on':''}" onclick="APP.set('mode','spot')">Spot</button>
       </div></div>
+    <div class="f"><label>Plate range</label>
+      <div style="display:flex;gap:4px;align-items:center">
+        <input type="number" min="0" step="1" style="width:4.2em" value="${S.window.plate[0]}"
+          onchange="APP.setWindow('plate',0,this.value)">
+        <span>–</span>
+        <input type="number" min="0" step="1" style="width:4.2em" value="${S.window.plate[1]}"
+          onchange="APP.setWindow('plate',1,this.value)"></div></div>
+    <div class="f"><label>Spot range</label>
+      <div style="display:flex;gap:4px;align-items:center">
+        <input type="number" min="0" step="1" style="width:4.2em" value="${S.window.spot[0]}"
+          onchange="APP.setWindow('spot',0,this.value)">
+        <span>–</span>
+        <input type="number" min="0" step="1" style="width:4.2em" value="${S.window.spot[1]}"
+          onchange="APP.setWindow('spot',1,this.value)"></div></div>
     <div class="f"><label>Entry mode</label>
       <div class="chips">
         <button class="chip ${S.view==='quick'?'on':''}" onclick="APP.set('view','quick')">Quick table</button>
@@ -429,7 +467,9 @@ function renderSettings(){
       </div></div>
     <div class="f"><label>Default vol <span class="u">(µL)</span></label>
       <input type="number" min="1" step="1" value="${S.defVolUl}"
-        onchange="APP.set('defVolUl',Math.max(1,+this.value||100))"></div>`;
+        onchange="APP.set('defVolUl',Math.max(1,+this.value||100))"></div>
+    <p class="hint" style="flex-basis:100%;margin:0">Conventional range (adjust as needed) — plaque assays
+      are typically read at 20–200 PFU per plate, spot assays at 3–30.</p>`;
 }
 // Quick view: one row per sample — name, plaques, dilution, volume, PFU/mL.
 // Rows edit the sample's FIRST replicate; a sample carrying more replicates
@@ -453,6 +493,7 @@ function renderQuick(){
     }
     const moreNote=multi?` <span class="dil" style="cursor:pointer" title="Edit the ${s.reps.length} replicates in the Replicates view" onclick="APP.set('view','full')">+${s.reps.length-1} reps</span>`:'';
     const dis=multi?' disabled title="This sample has replicates — edit them in the Replicates view"':'';
+    const rmode=r?r.mode:S.mode;
     return `<tr>
       <td><input type="text" value="${esc(s.name)}" style="min-width:130px;width:100%" onchange="APP.sampleName('${s.id}',this.value)">${moreNote}</td>
       <td><input type="number" min="0" step="1" placeholder="—" id="qc-${s.id}" value="${r&&r.plaques!=null?r.plaques:''}"${dis}
@@ -463,6 +504,7 @@ function renderQuick(){
         <span class="dil">${dilLabel(r?r.k:5,S.factor)}</span></td>
       <td><input type="number" min="1" step="1" value="${r?r.volUl:S.defVolUl}"${dis}
         onchange="APP.q('${s.id}','volUl',this.value)"></td>
+      <td>${dis?`<span class="dil">${rmode==='spot'?'Spot':'Plate'}</span>`:modeChips(rmode,`APP.q('${s.id}','mode',`)}</td>
       <td class="num pfu">${pfuTxt}</td>
       <td>${fl.txt?`<span class="flag ${fl.cls}">${fl.txt}</span>`:''}</td>
       <td><button class="btn sm dn" title="Delete sample" onclick="APP.delSample('${s.id}')">✕</button></td>
@@ -470,7 +512,7 @@ function renderQuick(){
   }).join('');
   el.innerHTML=`<div class="sample"><div class="tblwrap"><table>
     <tr><th>Sample</th><th>Plaques</th><th>${dilHeaderLabel(S.factor)}</th><th>Vol <span class="u">(µL)</span></th>
-        <th class="num"><span class="u">PFU/mL</span></th><th>Flag</th><th></th></tr>
+        <th>Mode</th><th class="num"><span class="u">PFU/mL</span></th><th>Flag</th><th></th></tr>
     ${rows}
   </table></div>
   <p class="hint" style="margin-top:8px">Enter in a plaques box adds the next row. Zero plaques reports the
@@ -494,6 +536,7 @@ function renderSamples(){
           <span class="dil">${dilLabel(r.k,S.factor)}</span></td>
         <td><input type="number" min="1" step="1" value="${r.volUl}"
           onchange="APP.rep('${s.id}','${r.id}','volUl',this.value)"></td>
+        <td>${modeChips(r.mode,`APP.rep('${s.id}','${r.id}','mode',`)}</td>
         <td style="text-align:center"><input type="checkbox" ${r.tntc?'checked':''}
           onchange="APP.rep('${s.id}','${r.id}','tntc',this.checked)"></td>
         <td style="text-align:center"><input type="checkbox" ${r.excl?'checked':''}
@@ -515,7 +558,7 @@ function renderSamples(){
       </div>
       <div class="tblwrap"><table>
         <tr><th class="num">Rep</th><th>Plaques</th><th>${dilHeaderLabel(S.factor)}</th><th>Vol <span class="u">(µL)</span></th>
-            <th>TNTC</th><th>Excl</th><th class="num"><span class="u">PFU/mL</span></th><th>Flag</th><th></th></tr>
+            <th>Mode</th><th>TNTC</th><th>Excl</th><th class="num"><span class="u">PFU/mL</span></th><th>Flag</th><th></th></tr>
         ${rows}
       </table></div>
     </div>`;
@@ -560,12 +603,12 @@ function baseName(){
   return n+'-'+(S.date||today());
 }
 function rawRows(){
-  const rows=[['experiment','date','sample','replicate','dilution_exponent','dilution_factor','volume_uL','plaques','flag','pfu_per_ml']];
+  const rows=[['experiment','date','sample','replicate','mode','dilution_exponent','dilution_factor','volume_uL','plaques','flag','pfu_per_ml']];
   S.samples.forEach(s=>s.reps.forEach((r,i)=>{
     const pfu=(r.tntc||r.excl||r.plaques==null)?NaN:pfuOf(r.plaques,r.k,S.factor,r.volUl);
-    rows.push([S.name,S.date,s.name,i+1,r.k,S.factor,r.volUl,
+    rows.push([S.name,S.date,s.name,i+1,r.mode,r.k,S.factor,r.volUl,
       r.plaques==null?'':r.plaques,
-      r.excl?'excluded':r.tntc?'TNTC':countFlag(r.plaques==null?NaN:r.plaques,S.mode),
+      r.excl?'excluded':r.tntc?'TNTC':countFlag(r.plaques==null?NaN:r.plaques,r.mode),
       (isFinite(pfu)&&pfu>0)?pfu:'']);
   }));
   return rows;
@@ -594,12 +637,12 @@ function toast(msg){
 window.APP={
   set(k,v){ S[k]=v; render(); },
   addSample(){
-    // New samples inherit the previous sample's dilution and volume — in a
-    // plating session those rarely change row to row.
+    // New samples inherit the previous sample's dilution, volume and mode
+    // — in a plating session those rarely change row to row.
     const prev=S.samples[S.samples.length-1];
     const pr=prev&&prev.reps[prev.reps.length-1];
     const s={id:_id('s'), name:'Sample '+(S.samples.length+1),
-             reps:[defRep(pr?pr.k:5, pr?pr.volUl:S.defVolUl)]};
+             reps:[defRep(pr?pr.k:5, pr?pr.volUl:S.defVolUl, pr?pr.mode:S.mode)]};
     S.samples.push(s); render(); return s;
   },
   delSample(id){ S.samples=S.samples.filter(s=>s.id!==id); render(); },
@@ -607,13 +650,13 @@ window.APP={
   addRep(id){
     const s=sampleById(id); if(!s)return;
     const last=s.reps[s.reps.length-1];
-    s.reps.push(defRep(last?last.k:5,last?last.volUl:S.defVolUl)); render();
+    s.reps.push(defRep(last?last.k:5,last?last.volUl:S.defVolUl,last?last.mode:S.mode)); render();
   },
   delRep(sid,rid){ const s=sampleById(sid); if(s){ s.reps=s.reps.filter(r=>r.id!==rid); render(); } },
   // Quick-table edits target the sample's first replicate (created if missing).
   q(sid,key,v){
     const s=sampleById(sid); if(!s)return;
-    if(!s.reps.length)s.reps.push(defRep(5,S.defVolUl));
+    if(!s.reps.length)s.reps.push(defRep(5,S.defVolUl,S.mode));
     APP.rep(sid,s.reps[0].id,key,v);
   },
   // Enter in a quick-table plaques box: add the next row and put the cursor
@@ -635,8 +678,15 @@ window.APP={
       if(p.error){ toast(p.error); render(); return; }
       r.k=p.k;
     }else if(k==='volUl'){ r.volUl=Math.max(1,+v||r.volUl); }
+    else if(k==='mode'){ r.mode=(v==='spot')?'spot':'plate'; }
     else if(k==='tntc'||k==='excl'){ r[k]=!!v; }
     render();
+  },
+  setWindow(kind,idx,v){
+    const n=Math.max(0,Math.round(+v)||0);
+    if(!S.window)S.window=defWindow();
+    if(!S.window[kind])S.window[kind]=kind==='spot'?[3,30]:[20,200];
+    S.window[kind][idx]=n; render();
   },
   clearAll(){
     if(!confirm('Clear all samples and settings? This cannot be undone.'))return;
