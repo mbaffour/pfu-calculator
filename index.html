@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PFU Calculator</title>
 <meta name="description" content="Plaque counts to PFU/mL — name samples, log replicates at any dilution and plating volume, get mean ± SD, and export to Excel.">
-<meta name="app-version" content="1.1.0">
+<meta name="app-version" content="1.2.0">
 <style>
 :root{
   --bg:#f6f7f5; --surface:#ffffff; --surface2:#eef1ec; --border:#d7ddd3; --border2:#c3ccbd;
@@ -87,6 +87,8 @@ tr.off td.pfu{text-decoration:line-through}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 footer{margin-top:40px;color:var(--text3);font-size:.78rem}
 footer a{color:var(--accent)}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip:rect(0,0,0,0);white-space:nowrap;border:0}
 </style>
 </head>
 <body>
@@ -104,7 +106,7 @@ footer a{color:var(--accent)}
   <button class="btn ac" onclick="APP.addSample()">＋ Add sample</button>
 
   <div class="sl" id="summaryLabel">Summary</div>
-  <div class="summary tblwrap" id="summary"></div>
+  <div class="summary tblwrap" id="summary" aria-live="polite"></div>
 
   <div class="exports">
     <button class="btn ac" onclick="APP.xlsx()">⬇ Excel (.xlsx)</button>
@@ -123,7 +125,7 @@ footer a{color:var(--accent)}
      charts? Use its <b>Titering &amp; EOP</b> module. Counting colonies instead? That is the
      <a href="https://mbaffour.github.io/cfu-calculator/">CFU Calculator</a>.</footer>
 </div>
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 
 <script>
 'use strict';
@@ -139,9 +141,13 @@ footer a{color:var(--accent)}
 // ── pure math ─────────────────────────────────────────────────────────
 // PFU/mL of the undiluted sample: plaques counted on a plate that
 // received volUl µL of the factor^-k dilution. Character-identical to
-// cfuOf() in the CFU Calculator and to titerFromPlaques() in Dilution
-// Designer — a plaque and a colony are both one countable thing on a
-// plate, and that arithmetic must not fork.
+// cfuOf() in the CFU Calculator (same body, colonies instead of
+// plaques) — a plaque and a colony are both one countable thing on a
+// plate. Dilution Designer's titerFromPlaques() computes the same
+// plaques*dilution/volume arithmetic but is NOT code-identical: it takes
+// one pooled dilution factor and a volume in mL, not a factor+step pair
+// and µL, so a fix made only here (or only there) can still leave the
+// two tools' *interfaces* out of sync even when the math agrees.
 function pfuOf(plaques,k,factor,volUl){
   if(!(volUl>0)||!(factor>1)||!(k>=0)||!isFinite(plaques))return NaN;
   return plaques*Math.pow(factor,k)/(volUl/1000);
@@ -422,51 +428,51 @@ function repFlag(r){
 // ── rendering ─────────────────────────────────────────────────────────
 const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 function modeChips(mode,onFnPrefix){
-  return `<span class="chips">
-    <button type="button" class="chip sm ${mode==='plate'?'on':''}"
+  return `<span class="chips" role="group" aria-label="Count mode">
+    <button type="button" class="chip sm ${mode==='plate'?'on':''}" aria-pressed="${mode==='plate'}"
       title="Full plate (window ${countWindow('plate')[0]}–${countWindow('plate')[1]})"
       onclick="${onFnPrefix}'plate')">Plate</button>
-    <button type="button" class="chip sm ${mode==='spot'?'on':''}"
+    <button type="button" class="chip sm ${mode==='spot'?'on':''}" aria-pressed="${mode==='spot'}"
       title="Spot (window ${countWindow('spot')[0]}–${countWindow('spot')[1]})"
       onclick="${onFnPrefix}'spot')">Spot</button>
   </span>`;
 }
 function renderSettings(){
   document.getElementById('settings').innerHTML=`
-    <div class="f"><label>Experiment</label>
-      <input type="text" value="${esc(S.name)}" placeholder="e.g. Kill curve day 3" style="min-width:200px"
+    <div class="f"><label for="set-name">Experiment</label>
+      <input type="text" id="set-name" value="${esc(S.name)}" placeholder="e.g. Kill curve day 3" style="min-width:200px"
         onchange="APP.set('name',this.value)"></div>
-    <div class="f"><label>Date</label>
-      <input type="date" value="${esc(S.date)}" onchange="APP.set('date',this.value)"></div>
-    <div class="f"><label>Dilution factor</label>
-      <input type="number" min="2" step="1" value="${S.factor}"
+    <div class="f"><label for="set-date">Date</label>
+      <input type="date" id="set-date" value="${esc(S.date)}" onchange="APP.set('date',this.value)"></div>
+    <div class="f"><label for="set-factor">Dilution factor</label>
+      <input type="number" id="set-factor" min="2" step="1" value="${S.factor}"
         onchange="APP.set('factor',Math.max(2,Math.round(+this.value)||10))"></div>
-    <div class="f"><label>New replicate mode</label>
-      <div class="chips">
-        <button class="chip ${S.mode==='plate'?'on':''}" onclick="APP.set('mode','plate')">Plate</button>
-        <button class="chip ${S.mode==='spot'?'on':''}" onclick="APP.set('mode','spot')">Spot</button>
+    <div class="f"><label id="mode-lbl">New replicate mode</label>
+      <div class="chips" role="group" aria-labelledby="mode-lbl">
+        <button class="chip ${S.mode==='plate'?'on':''}" aria-pressed="${S.mode==='plate'}" onclick="APP.set('mode','plate')">Plate</button>
+        <button class="chip ${S.mode==='spot'?'on':''}" aria-pressed="${S.mode==='spot'}" onclick="APP.set('mode','spot')">Spot</button>
       </div></div>
-    <div class="f"><label>Plate range</label>
+    <div class="f"><label for="win-plate-lo">Plate range</label>
       <div style="display:flex;gap:4px;align-items:center">
-        <input type="number" min="0" step="1" style="width:4.2em" value="${S.window.plate[0]}"
-          onchange="APP.setWindow('plate',0,this.value)">
-        <span>–</span>
-        <input type="number" min="0" step="1" style="width:4.2em" value="${S.window.plate[1]}"
-          onchange="APP.setWindow('plate',1,this.value)"></div></div>
-    <div class="f"><label>Spot range</label>
+        <input type="number" id="win-plate-lo" min="0" step="1" style="width:4.2em" value="${S.window.plate[0]}"
+          onchange="APP.setWindow('plate',0,this.value)" aria-label="Plate window minimum count">
+        <span aria-hidden="true">–</span>
+        <input type="number" id="win-plate-hi" min="0" step="1" style="width:4.2em" value="${S.window.plate[1]}"
+          onchange="APP.setWindow('plate',1,this.value)" aria-label="Plate window maximum count"></div></div>
+    <div class="f"><label for="win-spot-lo">Spot range</label>
       <div style="display:flex;gap:4px;align-items:center">
-        <input type="number" min="0" step="1" style="width:4.2em" value="${S.window.spot[0]}"
-          onchange="APP.setWindow('spot',0,this.value)">
-        <span>–</span>
-        <input type="number" min="0" step="1" style="width:4.2em" value="${S.window.spot[1]}"
-          onchange="APP.setWindow('spot',1,this.value)"></div></div>
-    <div class="f"><label>Entry mode</label>
-      <div class="chips">
-        <button class="chip ${S.view==='quick'?'on':''}" onclick="APP.set('view','quick')">Quick table</button>
-        <button class="chip ${S.view!=='quick'?'on':''}" onclick="APP.set('view','full')">Replicates</button>
+        <input type="number" id="win-spot-lo" min="0" step="1" style="width:4.2em" value="${S.window.spot[0]}"
+          onchange="APP.setWindow('spot',0,this.value)" aria-label="Spot window minimum count">
+        <span aria-hidden="true">–</span>
+        <input type="number" id="win-spot-hi" min="0" step="1" style="width:4.2em" value="${S.window.spot[1]}"
+          onchange="APP.setWindow('spot',1,this.value)" aria-label="Spot window maximum count"></div></div>
+    <div class="f"><label id="view-lbl">Entry mode</label>
+      <div class="chips" role="group" aria-labelledby="view-lbl">
+        <button class="chip ${S.view==='quick'?'on':''}" aria-pressed="${S.view==='quick'}" onclick="APP.set('view','quick')">Quick table</button>
+        <button class="chip ${S.view!=='quick'?'on':''}" aria-pressed="${S.view!=='quick'}" onclick="APP.set('view','full')">Replicates</button>
       </div></div>
-    <div class="f"><label>Default vol <span class="u">(µL)</span></label>
-      <input type="number" min="1" step="1" value="${S.defVolUl}"
+    <div class="f"><label for="set-defvol">Default vol <span class="u">(µL)</span></label>
+      <input type="number" id="set-defvol" min="1" step="1" value="${S.defVolUl}"
         onchange="APP.set('defVolUl',Math.max(1,+this.value||100))"></div>
     <p class="hint" style="flex-basis:100%;margin:0">Conventional range (adjust as needed) — plaque assays
       are typically read at 20–200 PFU per plate, spot assays at 3–30.</p>`;
@@ -495,25 +501,28 @@ function renderQuick(){
     const dis=multi?' disabled title="This sample has replicates — edit them in the Replicates view"':'';
     const rmode=r?r.mode:S.mode;
     return `<tr>
-      <td><input type="text" value="${esc(s.name)}" style="min-width:130px;width:100%" onchange="APP.sampleName('${s.id}',this.value)">${moreNote}</td>
+      <td><input type="text" value="${esc(s.name)}" style="min-width:130px;width:100%" aria-label="Sample name" onchange="APP.sampleName('${s.id}',this.value)">${moreNote}</td>
       <td><input type="number" min="0" step="1" placeholder="—" id="qc-${s.id}" value="${r&&r.plaques!=null?r.plaques:''}"${dis}
+        aria-label="Plaques, ${esc(s.name)}"
         onchange="APP.q('${s.id}','plaques',this.value)"
         onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();APP.qAdd();}"></td>
       <td><input type="text" inputmode="numeric" value="${r?r.k:5}" style="width:4.5em"${dis}
+        aria-label="Dilution exponent, ${esc(s.name)}"
         onchange="APP.q('${s.id}','k',this.value)">
         <span class="dil">${dilLabel(r?r.k:5,S.factor)}</span></td>
       <td><input type="number" min="1" step="1" value="${r?r.volUl:S.defVolUl}"${dis}
+        aria-label="Volume in microliters, ${esc(s.name)}"
         onchange="APP.q('${s.id}','volUl',this.value)"></td>
       <td>${dis?`<span class="dil">${rmode==='spot'?'Spot':'Plate'}</span>`:modeChips(rmode,`APP.q('${s.id}','mode',`)}</td>
       <td class="num pfu">${pfuTxt}</td>
       <td>${fl.txt?`<span class="flag ${fl.cls}">${fl.txt}</span>`:''}</td>
-      <td><button class="btn sm dn" title="Delete sample" onclick="APP.delSample('${s.id}')">✕</button></td>
+      <td><button class="btn sm dn" title="Delete sample" aria-label="Delete ${esc(s.name)}" onclick="APP.delSample('${s.id}')">✕</button></td>
     </tr>`;
   }).join('');
   el.innerHTML=`<div class="sample"><div class="tblwrap"><table>
-    <tr><th>Sample</th><th>Plaques</th><th>${dilHeaderLabel(S.factor)}</th><th>Vol <span class="u">(µL)</span></th>
-        <th>Mode</th><th class="num"><span class="u">PFU/mL</span></th><th>Flag</th><th></th></tr>
-    ${rows}
+    <thead><tr><th scope="col">Sample</th><th scope="col">Plaques</th><th scope="col">${dilHeaderLabel(S.factor)}</th><th scope="col">Vol <span class="u">(µL)</span></th>
+        <th scope="col">Mode</th><th scope="col" class="num"><span class="u">PFU/mL</span></th><th scope="col">Flag</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>${rows}</tbody>
   </table></div>
   <p class="hint" style="margin-top:8px">Enter in a plaques box adds the next row. Zero plaques reports the
     detection limit; switch to <b>Replicates</b> for multiple plates per sample and mean ± SD.</p></div>`;
@@ -530,36 +539,41 @@ function renderSamples(){
       return `<tr class="${(r.tntc||r.excl)?'off':''}">
         <td class="num">${i+1}</td>
         <td><input type="number" min="0" step="1" placeholder="—" value="${r.plaques==null?'':r.plaques}"
+          aria-label="Plaques, ${esc(s.name)} replicate ${i+1}"
           ${r.tntc?'disabled':''} onchange="APP.rep('${s.id}','${r.id}','plaques',this.value)"></td>
         <td><input type="text" inputmode="numeric" value="${r.k}" style="width:4.5em"
+          aria-label="Dilution exponent, ${esc(s.name)} replicate ${i+1}"
           onchange="APP.rep('${s.id}','${r.id}','k',this.value)">
           <span class="dil">${dilLabel(r.k,S.factor)}</span></td>
         <td><input type="number" min="1" step="1" value="${r.volUl}"
+          aria-label="Volume in microliters, ${esc(s.name)} replicate ${i+1}"
           onchange="APP.rep('${s.id}','${r.id}','volUl',this.value)"></td>
         <td>${modeChips(r.mode,`APP.rep('${s.id}','${r.id}','mode',`)}</td>
         <td style="text-align:center"><input type="checkbox" ${r.tntc?'checked':''}
+          aria-label="Too numerous to count, ${esc(s.name)} replicate ${i+1}"
           onchange="APP.rep('${s.id}','${r.id}','tntc',this.checked)"></td>
         <td style="text-align:center"><input type="checkbox" ${r.excl?'checked':''}
+          aria-label="Exclude, ${esc(s.name)} replicate ${i+1}"
           onchange="APP.rep('${s.id}','${r.id}','excl',this.checked)"></td>
         <td class="num pfu">${(isFinite(pfu)&&pfu>0)?sci(pfu):(r.plaques===0&&!r.tntc&&!r.excl?'0':'—')}</td>
         <td><span class="flag ${fl.cls}">${fl.txt}</span></td>
-        <td><button class="btn sm dn" title="Delete replicate" onclick="APP.delRep('${s.id}','${r.id}')">✕</button></td>
+        <td><button class="btn sm dn" title="Delete replicate" aria-label="Delete replicate ${i+1} of ${esc(s.name)}" onclick="APP.delRep('${s.id}','${r.id}')">✕</button></td>
       </tr>`;
     }).join('');
     const mean=c.allZero?`<b>&lt; ${sci(c.limit)}</b> PFU/mL (detection limit — ${c.counted} zero-count plate${c.counted===1?'':'s'})`
       :(c.st.n?`mean <b>${sci(c.st.mean)}</b> PFU/mL`:'no countable replicates');
     return `<div class="sample">
       <div class="sample-hd">
-        <input type="text" value="${esc(s.name)}" onchange="APP.sampleName('${s.id}',this.value)">
+        <input type="text" value="${esc(s.name)}" aria-label="Sample name" onchange="APP.sampleName('${s.id}',this.value)">
         <span style="color:var(--text2);font-size:.85rem">${mean}</span>
         <span style="flex:1"></span>
         <button class="btn sm" onclick="APP.addRep('${s.id}')">＋ Replicate</button>
         <button class="btn sm dn" onclick="APP.delSample('${s.id}')">Delete sample</button>
       </div>
       <div class="tblwrap"><table>
-        <tr><th class="num">Rep</th><th>Plaques</th><th>${dilHeaderLabel(S.factor)}</th><th>Vol <span class="u">(µL)</span></th>
-            <th>Mode</th><th>TNTC</th><th>Excl</th><th class="num"><span class="u">PFU/mL</span></th><th>Flag</th><th></th></tr>
-        ${rows}
+        <thead><tr><th scope="col" class="num">Rep</th><th scope="col">Plaques</th><th scope="col">${dilHeaderLabel(S.factor)}</th><th scope="col">Vol <span class="u">(µL)</span></th>
+            <th scope="col">Mode</th><th scope="col">TNTC</th><th scope="col">Excl</th><th scope="col" class="num"><span class="u">PFU/mL</span></th><th scope="col">Flag</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>${rows}</tbody>
       </table></div>
     </div>`;
   }).join('');
@@ -590,9 +604,9 @@ function renderSummary(){
     </tr>`;
   }).join('');
   el.innerHTML=`<table class="sumtbl">
-    <tr><th>Sample</th><th class="num">n</th><th class="num">Mean PFU/mL</th>
-        <th class="num">SD</th><th class="num">CV%</th><th>Note</th></tr>
-    ${body||'<tr><td colspan="6" style="color:var(--text3)">No samples.</td></tr>'}
+    <thead><tr><th scope="col">Sample</th><th scope="col" class="num">n</th><th scope="col" class="num">Mean PFU/mL</th>
+        <th scope="col" class="num">SD</th><th scope="col" class="num">CV%</th><th scope="col">Note</th></tr></thead>
+    <tbody>${body||'<tr><td colspan="6" style="color:var(--text3)">No samples.</td></tr>'}</tbody>
   </table>`;
 }
 function render(){ renderSettings(); renderSamples(); renderSummary(); save(); }
